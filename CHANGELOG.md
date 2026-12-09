@@ -5,7 +5,12 @@ All notable GA release changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## v2.2.21 (unreleased)
+## v2.2.22 (unreleased)
+
+**Bug Fixes**
+- Fixed: Removed build-only packages from runtime `dependencies`. `wasm-pack` (which pulled in vulnerable `tar` and `axios` and ran a postinstall binary download) and the unused `uuid` are dropped; `null-loader`, `@types/audioworklet` and `@types/emscripten` move to `devDependencies`. `npm audit --omit=dev` on a consumer project is now clean. The bundled SDK is unchanged. Projects that import `uuid` themselves must declare it in their own `package.json`.
+
+## v2.2.21 (released@ 15-10-2025)
 
 **Bug Fixes**
 - Fixed: Enhanced device ID constraints to use exact matching for more reliable device selection.
