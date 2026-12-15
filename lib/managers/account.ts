@@ -68,6 +68,11 @@ class Account {
   };
 
   /**
+   * Consecutive REGISTER retries after a timeout / connection error
+   */
+  private registerRetryCount: number;
+
+  /**
    * Validate the account credentials and session.
    */
   public validate = (callback: any):
@@ -107,6 +112,7 @@ class Account {
     // for qa purpose
     this.reinviteCounter = 0;
     this.isPlivoSocketConnected = false;
+    this.registerRetryCount = 0;
   }
 
   private _validate = (callback: () => void): any => {
@@ -218,6 +224,7 @@ class Account {
           `X-Plivo-Jwt: ${this.accessTokenCredentials.accessToken}`,
         ]);
       }
+      this.cs.registerRetryAllowed = true;
       socketReconnectionRetry(this.cs);
       this.cs.phone.start();
     }
@@ -338,6 +345,9 @@ class Account {
     // Parse the response to get the JWT expiry in epoch
     // below is the example to get basic 120 sec expiry from response
     // To do : This needs to be changed in case of login through access Token method
+    this.registerRetryCount = 0;
+    this.cs.registerRetryAllowed = true;
+    this.cs.clearRegisterRetry();
     setConectionInfo(this.cs, ConnectionState.CONNECTED, 'registered');
     Plivo.log.debug(`${C.LOGCAT.WS} |  websocket connected: ${this.cs.connectionInfo.reason}`);
     this.cs.emit('onConnectionChange', this.cs.connectionInfo);
@@ -415,6 +425,12 @@ class Account {
    * @param {Object} error - Login failure error
    */
   private _onRegistrationFailed = (error: { cause?: string, response: any }): void => {
+    // No SIP response = Request Timeout / Connection Error: a network blip, not bad
+    // credentials. JsSIP never retries these itself, so keep the credentials and retry.
+    if (!error.response) {
+      this.scheduleRegisterRetry(error.cause);
+      return;
+    }
     Plivo.log.info(`${C.LOGCAT.LOGIN} | Login failed with error: `, error.cause, error.response);
     if (this.cs.connectionInfo.state === ConnectionState.DISCONNECTED && this.cs.isLoggedIn) {
       Plivo.log.debug(`${C.LOGCAT.LOGIN} | Registration failed when state: ${this.cs.connectionInfo.state} and login: ${this.cs.isLoggedIn} with error: `, error.cause, error.response);
@@ -431,6 +447,37 @@ class Account {
     } else {
       this.cs.emit('onLoginFailed', this.cs.getErrorStringByErrorCodes(errorCode));
     }
+  };
+
+  /**
+   * Re-sends REGISTER with exponential backoff (2s, 4s, ... capped at 60s, plus jitter)
+   * and reports each attempt through onConnectionChange.
+   * @param {String} cause - JsSIP failure cause
+   */
+  private scheduleRegisterRetry = (cause?: string): void => {
+    const { phone } = this.cs;
+    if (!phone || !this.cs.registerRetryAllowed) return;
+    this.cs.clearRegisterRetry();
+    const delay = Math.min(C.REGISTER_RETRY_MIN_INTERVAL * 2 ** this.registerRetryCount,
+      C.REGISTER_RETRY_MAX_INTERVAL) + Math.floor(Math.random() * 1000);
+    this.registerRetryCount += 1;
+    Plivo.log.info(`${C.LOGCAT.LOGIN} | Registration failed with ${cause}. Retry ${this.registerRetryCount} in ${delay}ms`);
+    setConectionInfo(this.cs, ConnectionState.DISCONNECTED,
+      `Registration failed: ${cause}. Retrying in ${Math.round(delay / 1000)}s`);
+    this.cs.emit('onConnectionChange', { ...this.cs.connectionInfo });
+    this.cs.registerRetryTimer = setTimeout(() => {
+      this.cs.registerRetryTimer = null;
+      // relogin replaced the UA, or a REGISTER already went out
+      if (this.cs.phone !== phone || phone.isRegistered()
+        || (phone as any).isRegistering()) return;
+      if (!phone.isConnected()) {
+        // JsSIP re-sends REGISTER on reconnect, except with stopAutoRegisterOnConnect
+        if (this.cs.stopAutoRegisterOnConnect) this.scheduleRegisterRetry(cause);
+        return;
+      }
+      Plivo.log.debug(`${C.LOGCAT.LOGIN} | Re-sending REGISTER, attempt ${this.registerRetryCount}`);
+      phone.register();
+    }, delay);
   };
 
   /**

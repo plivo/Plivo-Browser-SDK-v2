@@ -5,6 +5,11 @@ All notable GA release changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## v2.2.15-beta.2 (unreleased)
+
+**Bug Fixes**
+* A REGISTER that fails with `Request Timeout` or `Connection Error` no longer clears the credentials or fires `onLoginFailed`. The SDK retries with exponential backoff (2s up to 60s) and reports each attempt through `onConnectionChange`. `onLoginFailed` fires only when the server rejects the REGISTER.
+
 ## v2.2.15-beta.0 (released@ 20-09-2024)
 
 **Bug Fixes**

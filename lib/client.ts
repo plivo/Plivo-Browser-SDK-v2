@@ -538,6 +538,18 @@ export class Client extends EventEmitter {
   connectionRetryInterval: null | ReturnType<typeof setInterval>;
 
   /**
+   * Pending REGISTER retry after a timeout / connection error
+   * @private
+   */
+  registerRetryTimer: null | ReturnType<typeof setTimeout>;
+
+  /**
+   * False once the app calls unregister() / disconnect(), so a late timeout is not retried
+   * @private
+   */
+  registerRetryAllowed: boolean;
+
+  /**
    * Calculate time taken for different stats
    * @private
    */
@@ -950,6 +962,8 @@ export class Client extends EventEmitter {
     this.isLogoutCalled = false;
     this.networkChangeInterval = null;
     this.connectionRetryInterval = null;
+    this.registerRetryTimer = null;
+    this.registerRetryAllowed = true;
     this.shouldMuteCall = false;
     this.isOutgoingGrant = false;
     this.isIncomingGrant = false;
@@ -1253,7 +1267,13 @@ export class Client extends EventEmitter {
     return true;
   };
 
+  clearRegisterRetry = (): void => {
+    clearTimeout(this.registerRetryTimer as any);
+    this.registerRetryTimer = null;
+  };
+
   clearOnLogout(): void {
+    this.clearRegisterRetry();
     // Store.getInstance().clear();
     // if logout is called explicitly, make all the related flags to default
     if (this.isAccessToken) {
@@ -1326,6 +1346,8 @@ export class Client extends EventEmitter {
   };
 
   private _unregister = (): boolean => {
+    this.registerRetryAllowed = false;
+    this.clearRegisterRetry();
     if (this.phone && this.isRegistered()) {
       Plivo.log.debug(`${C.LOGCAT.LOGIN} | unregistering`);
       this.isLoggedIn = false;
@@ -1338,6 +1360,8 @@ export class Client extends EventEmitter {
   };
 
   private _disconnect = (): boolean => {
+    this.registerRetryAllowed = false;
+    this.clearRegisterRetry();
     if (this.phone && this.isConnected()) {
       Plivo.log.debug(`${C.LOGCAT.WS} | disconnecting`);
       (this.phone as any)._transport.disconnect(true);
@@ -1360,6 +1384,7 @@ export class Client extends EventEmitter {
           Plivo.log.info(`${C.LOGCAT.LOGIN} | setting extraheaders before register ${JSON.stringify(extraHeaders)}`);
           (this.phone as any)._registrator.setExtraHeaders(extraHeaders);
         }
+        this.registerRetryAllowed = true;
         (this.phone as any)._registrator.register();
         return true;
       }
