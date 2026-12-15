@@ -15,6 +15,9 @@ function patchedSend(message) {
   return originalSend.call(this, message);
 }
 
+// Keep the WebSocket down: new connections are never opened.
+const originalConnect = SipLib.WebSocketInterface.prototype.connect;
+
 function waitFor(check, done, timeoutMs, what) {
   const start = Date.now();
   const tick = () => {
@@ -32,6 +35,7 @@ describe('plivoWebSdk REGISTER timeout retry (VT-9653)', function () {
   let loginFailed = [];
   let connectionChanges = [];
   let loggedIn = false;
+  let logouts = 0;
   const retrying = () => connectionChanges.some((c) => c.state === 'disconnected'
     && /^Registration failed: Request Timeout/.test(c.reason));
 
@@ -39,6 +43,7 @@ describe('plivoWebSdk REGISTER timeout retry (VT-9653)', function () {
   before(() => {
     SipLib.WebSocketInterface.prototype.send = patchedSend;
     client.on('onLogin', () => { loggedIn = true; });
+    client.on('onLogout', () => { logouts += 1; });
     client.on('onLoginFailed', (cause) => loginFailed.push(cause));
     client.on('onConnectionChange', (info) => connectionChanges.push({ ...info }));
   });
@@ -47,6 +52,7 @@ describe('plivoWebSdk REGISTER timeout retry (VT-9653)', function () {
   after(() => {
     dropRegister = false;
     SipLib.WebSocketInterface.prototype.send = originalSend;
+    SipLib.WebSocketInterface.prototype.connect = originalConnect;
     client.logout();
   });
 
@@ -89,14 +95,58 @@ describe('plivoWebSdk REGISTER timeout retry (VT-9653)', function () {
       }, 75000, 're-registration');
     }, 60000, 'retry onConnectionChange');
   });
+
+  // eslint-disable-next-line no-undef
+  it('logout() then login() with a REGISTER in flight: the old session does not touch the new one', (done) => {
+    logouts = 0;
+    loggedIn = false;
+    dropRegister = true;
+    client.phone.register();
+    client.logout();
+    dropRegister = false;
+    client.login(primary_user, primary_pass);
+    const { phone } = client;
+    // the old socket closes 2s after logout()
+    setTimeout(() => {
+      if (client.phone !== phone || !loggedIn || !client.isRegistered()) return done(new Error('new session was disturbed'));
+      if (logouts !== 1) return done(new Error(`onLogout fired ${logouts} times`));
+      if (connectionChanges.some((c) => /^Registration failed/.test(c.reason))) return done(new Error('false retry event'));
+      return done();
+    }, 10000);
+  });
+
+  // eslint-disable-next-line no-undef
+  it('logout() during a retry with the WebSocket down: stays logged out', (done) => {
+    logouts = 0;
+    dropRegister = true;
+    client.phone.register();
+    waitFor(retrying, (err) => {
+      dropRegister = false;
+      if (err) return done(err);
+      SipLib.WebSocketInterface.prototype.connect = () => {};
+      client.phone._transport.socket._ws.close();
+      return waitFor(() => !client.isConnected(), (e) => {
+        if (e) return done(e);
+        const { phone } = client;
+        const result = client.logout();
+        SipLib.WebSocketInterface.prototype.connect = originalConnect;
+        if (!result || logouts !== 1) return done(new Error(`logout()=${result} onLogout=${logouts}`));
+        return setTimeout(() => {
+          if (phone.isConnected() || phone.isRegistered()) return done(new Error('registered again after logout'));
+          if (client.isLogoutCalled || client.userName !== null) return done(new Error('logout did not complete'));
+          return done();
+        }, 10000);
+      }, 10000, 'websocket down');
+    }, 60000, 'retry onConnectionChange');
+  });
 });
 
 // eslint-disable-next-line no-undef
-describe('plivoWebSdk REGISTER timeout retry with stopAutoRegisterOnConnect (VT-9653)', function () {
+describe('plivoWebSdk REGISTER timeout with stopAutoRegisterOnConnect (VT-9653)', function () {
   this.timeout(150000);
   const client = new Client({ debug: 'ALL', permOnClick: true, stopAutoRegisterOnConnect: true });
   let loginFailed = [];
-  let retries = 0;
+  let failures = [];
   let loggedIn = false;
 
   // eslint-disable-next-line no-undef
@@ -105,7 +155,7 @@ describe('plivoWebSdk REGISTER timeout retry with stopAutoRegisterOnConnect (VT-
     client.on('onLogin', () => { loggedIn = true; });
     client.on('onLoginFailed', (cause) => loginFailed.push(cause));
     client.on('onConnectionChange', (info) => {
-      if (/^Registration failed: /.test(info.reason)) retries += 1;
+      if (/^Registration failed: /.test(info.reason)) failures.push(info.reason);
     });
     client.login(primary_user, primary_pass);
     waitFor(() => client.isConnected(), done, 20000, 'websocket');
@@ -119,29 +169,36 @@ describe('plivoWebSdk REGISTER timeout retry with stopAutoRegisterOnConnect (VT-
   });
 
   // eslint-disable-next-line no-undef
-  it('unregister() while REGISTER is in flight: the timeout is not retried', (done) => {
+  it('reports the timeout, does not retry by itself, and register() logs in', (done) => {
     dropRegister = true;
     client.register();
-    client.unregister();
-    setTimeout(() => {
+    waitFor(() => failures.length > 0, (err) => {
       dropRegister = false;
-      if (retries || loginFailed.length || client.isRegistered()) return done(new Error(`retries=${retries} loginFailed=${loginFailed}`));
-      return done();
-    }, 40000);
+      if (err) return done(err);
+      if (failures.some((r) => /Retrying/.test(r))) return done(new Error(`retry scheduled: ${failures}`));
+      return setTimeout(() => {
+        if (client.phone.isRegistered()) return done(new Error('registered without register()'));
+        if (!client.register()) return done(new Error('register() refused'));
+        return waitFor(() => loggedIn && client.isRegistered(), (e) => {
+          if (e) return done(e);
+          return done(loginFailed.length ? new Error(`onLoginFailed fired: ${loginFailed}`) : undefined);
+        }, 20000, 'onLogin after register()');
+      }, 5000);
+    }, 60000, 'onConnectionChange');
   });
 
   // eslint-disable-next-line no-undef
-  it('register() timeout retries and logs in', (done) => {
-    loginFailed = [];
+  it('unregister() while REGISTER is in flight: no retry and no registration', (done) => {
+    failures = [];
     dropRegister = true;
-    client.register();
-    waitFor(() => retries > 0, (err) => {
+    client.phone.register();
+    client.unregister();
+    setTimeout(() => {
       dropRegister = false;
-      if (err) return done(err);
-      return waitFor(() => loggedIn && client.isRegistered(), (e) => {
-        if (e) return done(e);
-        return done(loginFailed.length ? new Error(`onLoginFailed fired: ${loginFailed}`) : undefined);
-      }, 75000, 'onLogin after retry');
-    }, 60000, 'retry onConnectionChange');
+      if (failures.some((r) => /Retrying/.test(r)) || loginFailed.length || client.isRegistered()) {
+        return done(new Error(`failures=${failures} loginFailed=${loginFailed}`));
+      }
+      return done();
+    }, 40000);
   });
 });

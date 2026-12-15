@@ -75,36 +75,55 @@ describe('Account REGISTER failure handling (VT-9653)', () => {
     expect(phone.register).toHaveBeenCalledTimes(1);
   });
 
-  it('does not re-register once the UA was replaced (relogin) or the WS is down', () => {
-    account._onRegistrationFailed({ cause: 'Request Timeout', response: null });
-    cs.phone = { ...phone };
-    jest.advanceTimersByTime(3000);
-    expect(phone.register).not.toHaveBeenCalled();
-
-    cs.phone = phone;
+  it('leaves the REGISTER to JsSIP when the WS is down', () => {
     phone.isConnected.mockReturnValue(false);
     account._onRegistrationFailed({ cause: 'Request Timeout', response: null });
     jest.advanceTimersByTime(5000);
     expect(phone.register).not.toHaveBeenCalled();
   });
 
-  it('keeps retrying while the WS is down when stopAutoRegisterOnConnect is set', () => {
-    cs.stopAutoRegisterOnConnect = true;
-    phone.isConnected.mockReturnValue(false);
-    account._onRegistrationFailed({ cause: 'Connection Error', response: null });
-    jest.advanceTimersByTime(3000);
-    expect(phone.register).not.toHaveBeenCalled();
-    phone.isConnected.mockReturnValue(true);
-    jest.advanceTimersByTime(5000);
-    expect(phone.register).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not retry a timeout that arrives after unregister() / disconnect()', () => {
-    cs.registerRetryAllowed = false;
+  it.each([
+    ['with stopAutoRegisterOnConnect', { stopAutoRegisterOnConnect: true }],
+    ['after unregister() / disconnect()', { registerRetryAllowed: false }],
+  ])('reports the failure but does not retry %s', (_name, flags) => {
+    Object.assign(cs, flags);
     account._onRegistrationFailed({ cause: 'Request Timeout', response: null });
     jest.advanceTimersByTime(120000);
     expect(phone.register).not.toHaveBeenCalled();
+    expect(cs.userName).toBe('agent');
+    expect(cs.emit.mock.calls).toEqual([['onConnectionChange',
+      { state: 'disconnected', reason: 'Registration failed: Request Timeout' }]]);
+  });
+
+  it('lets the onConnectionChange handler cancel the retry', () => {
+    cs.emit.mockImplementation(() => cs.clearRegisterRetry());
+    account._onRegistrationFailed({ cause: 'Request Timeout', response: null });
+    jest.advanceTimersByTime(120000);
+    expect(phone.register).not.toHaveBeenCalled();
+  });
+
+  it('ignores late events from a UA that logout() + login() replaced', () => {
+    const handlers: any = {};
+    phone.on = (event: string, handler: any) => { handlers[event] = handler; };
+    account.createListeners();
+    cs.phone = { ...phone };
+    cs.isLoggedIn = true;
+
+    handlers.registrationFailed({ cause: 'Connection Error', response: null });
+    handlers.registrationFailed({ cause: 'Unauthorized', response: { headers: {} } });
+    handlers.registered({});
+    handlers.unregistered({});
     expect(cs.emit).not.toHaveBeenCalled();
+    expect(cs.registerRetryTimer).toBeNull();
+    expect(cs.userName).toBe('agent');
+    expect(cs.isLoggedIn).toBe(true);
+
+    // the old session's logout still completes, without touching the new one
+    cs.isLogoutCalled = true;
+    handlers.unregistered({});
+    expect(cs.emit.mock.calls).toEqual([['onLogout']]);
+    expect(cs.isLogoutCalled).toBe(false);
+    expect(cs.userName).toBe('agent');
   });
 
   it('still fails login and clears credentials on a real auth failure', () => {
