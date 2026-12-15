@@ -5,6 +5,17 @@ All notable GA release changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## v2.2.15-beta.2 (unreleased)
+
+**Bug Fixes**
+* A REGISTER that fails with `Request Timeout` or `Connection Error` no longer clears the credentials or fires `onLoginFailed`. The SDK retries with exponential backoff (2s up to 60s) and reports each attempt through `onConnectionChange`.
+* `logout()` now works while the WebSocket is down or a REGISTER retry is pending, and fires `onLogout` whenever it returns `true`. Previously the SDK could register again after the network recovered.
+* Late events from a logged-out session no longer affect a new `login()`.
+
+**Behaviour changes**
+* `onLoginFailed` no longer fires when the server does not answer a REGISTER, including on the first `login()`. The SDK keeps retrying until it registers, the server rejects the login, or the app calls `logout()`. To show a login timeout, use `onConnectionChange` (state `disconnected`, reason `Registration failed: ...`).
+* With `stopAutoRegisterOnConnect`, the SDK reports the failure through `onConnectionChange` but does not retry. The app must call `register()` again.
+
 ## v2.2.15-beta.0 (released@ 20-09-2024)
 
 **Bug Fixes**

@@ -432,6 +432,16 @@ declare module 'plivo-browser-sdk/client' {
              */
             connectionRetryInterval: null | ReturnType<typeof setInterval>;
             /**
+                * Pending REGISTER retry after a timeout / connection error
+                * @private
+                */
+            registerRetryTimer: null | ReturnType<typeof setTimeout>;
+            /**
+                * False once the app calls unregister() / disconnect(), so a late timeout is not retried
+                * @private
+                */
+            registerRetryAllowed: boolean;
+            /**
                 * Calculate time taken for different stats
                 * @private
                 */
@@ -701,6 +711,7 @@ declare module 'plivo-browser-sdk/client' {
             constructor(options: ConfiguationOptions);
             setExpiryTimeInEpoch: (timeInEpoch: number) => void;
             getTokenExpiryTimeInEpoch: () => number | null;
+            clearRegisterRetry: () => void;
             clearOnLogout(): void;
     }
 }
@@ -1298,6 +1309,8 @@ declare module 'plivo-browser-sdk/constants' {
     };
     export const NUMBER_OF_SIMULTANEOUS_INCOMING_CALLS_ALLOWED = 50;
     export const REGISTER_EXPIRES_SECONDS = 120;
+    export const REGISTER_RETRY_MIN_INTERVAL = 2000;
+    export const REGISTER_RETRY_MAX_INTERVAL = 60000;
     export const SESSION_TIMERS_EXPIRES = 300;
     export const WS_RECOVERY_MAX_INTERVAL = 20;
     export const WS_RECOVERY_MIN_INTERVAL = 2;

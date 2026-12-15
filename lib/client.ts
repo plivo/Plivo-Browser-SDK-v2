@@ -538,6 +538,18 @@ export class Client extends EventEmitter {
   connectionRetryInterval: null | ReturnType<typeof setInterval>;
 
   /**
+   * Pending REGISTER retry after a timeout / connection error
+   * @private
+   */
+  registerRetryTimer: null | ReturnType<typeof setTimeout>;
+
+  /**
+   * False once the app calls unregister() / disconnect(), so a late timeout is not retried
+   * @private
+   */
+  registerRetryAllowed: boolean;
+
+  /**
    * Calculate time taken for different stats
    * @private
    */
@@ -950,6 +962,8 @@ export class Client extends EventEmitter {
     this.isLogoutCalled = false;
     this.networkChangeInterval = null;
     this.connectionRetryInterval = null;
+    this.registerRetryTimer = null;
+    this.registerRetryAllowed = true;
     this.shouldMuteCall = false;
     this.isOutgoingGrant = false;
     this.isIncomingGrant = false;
@@ -1253,7 +1267,13 @@ export class Client extends EventEmitter {
     return true;
   };
 
+  clearRegisterRetry = (): void => {
+    clearTimeout(this.registerRetryTimer as any);
+    this.registerRetryTimer = null;
+  };
+
   clearOnLogout(): void {
+    this.clearRegisterRetry();
     // Store.getInstance().clear();
     // if logout is called explicitly, make all the related flags to default
     if (this.isAccessToken) {
@@ -1292,12 +1312,6 @@ export class Client extends EventEmitter {
     this.connectionStatus = '';
     this.didFetchInitialNetworkInfo = false;
     if (this.phone && (this.phone.isRegistered() || this.isConnected())) {
-      if (this.isConnected() && !this.isRegistered() && this.stopAutoRegisterOnConnect) {
-        Plivo.log.debug(`${C.LOGCAT.LOGOUT} | Emitting onLogout when phone instance is connected but not registered`);
-        this.userName = null;
-        this.password = null;
-        this.emit('onLogout');
-      }
       Plivo.log.debug(`${C.LOGCAT.LOGOUT} | Stopping the UA and clearing the phone instance`);
       this.phone.stop();
       this.phone = null;
@@ -1315,17 +1329,38 @@ export class Client extends EventEmitter {
     if (!this.isLoggedIn && !this.isRegistered()) {
       if (this.isConnected()) {
         Plivo.log.debug(C.LOGCAT.LOGOUT, ' | SDK is not registered but connected. Disconnecting it.');
+      } else if (this.phone && this.userName && this.registerRetryAllowed) {
+        Plivo.log.debug(C.LOGCAT.LOGOUT, ' | WS is down but the SDK would register again on reconnect. Stopping it.');
       } else {
         Plivo.log.debug(C.LOGCAT.LOGOUT, ' | Cannot execute logout: no active login session.', this.userName);
         return false;
       }
     }
     Plivo.log.debug(C.LOGCAT.LOGOUT, ' | Logout initiated!', this.userName);
+    const { phone } = this;
+    const isUnregisterSent = phone && phone.isRegistered();
     this.clearOnLogout();
+    this.isLoggedIn = false;
+    if (!isUnregisterSent) {
+      // JsSIP fires no 'unregistered' event in this case, so complete the logout here
+      if (this.phone) {
+        // clearOnLogout only stops a connected UA
+        this.phone.stop();
+        this.phone = null;
+      }
+      this.userName = null;
+      this.password = null;
+      this.isLogoutCalled = false;
+      this.loginCallback = null;
+      Plivo.log.debug(`${C.LOGCAT.LOGOUT} | Emitting onLogout when phone instance is not registered`);
+      this.emit('onLogout');
+    }
     return true;
   };
 
   private _unregister = (): boolean => {
+    this.registerRetryAllowed = false;
+    this.clearRegisterRetry();
     if (this.phone && this.isRegistered()) {
       Plivo.log.debug(`${C.LOGCAT.LOGIN} | unregistering`);
       this.isLoggedIn = false;
@@ -1338,6 +1373,8 @@ export class Client extends EventEmitter {
   };
 
   private _disconnect = (): boolean => {
+    this.registerRetryAllowed = false;
+    this.clearRegisterRetry();
     if (this.phone && this.isConnected()) {
       Plivo.log.debug(`${C.LOGCAT.WS} | disconnecting`);
       (this.phone as any)._transport.disconnect(true);
@@ -1360,6 +1397,7 @@ export class Client extends EventEmitter {
           Plivo.log.info(`${C.LOGCAT.LOGIN} | setting extraheaders before register ${JSON.stringify(extraHeaders)}`);
           (this.phone as any)._registrator.setExtraHeaders(extraHeaders);
         }
+        this.registerRetryAllowed = true;
         (this.phone as any)._registrator.register();
         return true;
       }
